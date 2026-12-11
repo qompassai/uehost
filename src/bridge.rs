@@ -165,7 +165,7 @@ impl BridgeConfig {
             .ok_or_else(|| RunClass::Infra("UEHOST_WORK_ROOT is not set".to_string()))?;
         let engine_root = editor
             .ancestors()
-            .nth(3)
+            .nth(4)
             .map(Path::to_path_buf)
             .ok_or_else(|| {
                 RunClass::Infra(format!(

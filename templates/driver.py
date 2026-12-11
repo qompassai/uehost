@@ -169,7 +169,7 @@ def run_merge(unreal, request, notes):
         )
         set_prop(
             nested,
-            "generate_lightmap_uvs",
+            "generate_light_map_uv",
             bool(merging["generate_light_map_uv"]),
             applied,
             unapplied,
@@ -236,21 +236,28 @@ def run_merge(unreal, request, notes):
 
 
 def dynamic_mesh_from_static(unreal, static_mesh):
+    # UE 5.8 surface (probed in the installed build, 2026-12-10): the
+    # UE5.3-era GeometryScriptLibrary_MeshAssetFunctions class does not
+    # exist in 5.8; the copy functions live on GeometryScript_AssetUtils
+    # and take GeometryScriptCopyMeshFromAssetOptions /
+    # GeometryScriptMeshReadLOD.
     dm = unreal.DynamicMesh()
     debug = unreal.GeometryScriptDebug()
     errors = []
     forms = [
-        ("copy_mesh_from_static_mesh_v2(5-arg)", lambda lib: lib.copy_mesh_from_static_mesh_v2(
-            static_mesh, dm, unreal.GeometryScriptMeshAssetOptions(),
-            unreal.GeometryScriptMeshLODInfo(), debug)),
-        ("copy_mesh_from_static_mesh_v2(3-arg)", lambda lib: lib.copy_mesh_from_static_mesh_v2(
-            static_mesh, dm, unreal.GeometryScriptMeshAssetOptions())),
-        ("copy_mesh_from_static_mesh", lambda lib: lib.copy_mesh_from_static_mesh(
-            static_mesh, dm)),
+        ("copy_mesh_from_static_mesh_v2(6-arg)", lambda lib: lib.copy_mesh_from_static_mesh_v2(
+            static_mesh, dm, unreal.GeometryScriptCopyMeshFromAssetOptions(),
+            unreal.GeometryScriptMeshReadLOD(), True, debug)),
+        ("copy_mesh_from_static_mesh_v2(4-arg)", lambda lib: lib.copy_mesh_from_static_mesh_v2(
+            static_mesh, dm, unreal.GeometryScriptCopyMeshFromAssetOptions(),
+            unreal.GeometryScriptMeshReadLOD())),
+        ("copy_mesh_from_static_mesh(4-arg)", lambda lib: lib.copy_mesh_from_static_mesh(
+            static_mesh, dm, unreal.GeometryScriptCopyMeshFromAssetOptions(),
+            unreal.GeometryScriptMeshReadLOD())),
     ]
     for label, form in forms:
         try:
-            lib = unreal.GeometryScriptLibrary_MeshAssetFunctions
+            lib = unreal.GeometryScript_AssetUtils
             form(lib)
             return dm, label
         except Exception as exc:
@@ -385,15 +392,16 @@ def run_optimize(unreal, request, notes):
     if duplicated is None:
         raise RuntimeError("duplicate_asset to %s failed" % out_package)
     new_mesh = unreal.load_asset(out_package)
-    lib = unreal.GeometryScriptLibrary_MeshAssetFunctions
+    lib = unreal.GeometryScript_AssetUtils
     errors = []
     copied = False
     for label, form in [
         ("copy_mesh_to_static_mesh(4-arg)", lambda: lib.copy_mesh_to_static_mesh(
-            dm, new_mesh, unreal.GeometryScriptMeshAssetOptions(),
-            unreal.GeometryScriptMeshLODInfo())),
-        ("copy_mesh_to_static_mesh(2-arg)", lambda: lib.copy_mesh_to_static_mesh(
-            dm, new_mesh)),
+            dm, new_mesh, unreal.GeometryScriptCopyMeshToAssetOptions(),
+            unreal.GeometryScriptMeshWriteLOD())),
+        ("copy_mesh_to_static_mesh(6-arg)", lambda: lib.copy_mesh_to_static_mesh(
+            dm, new_mesh, unreal.GeometryScriptCopyMeshToAssetOptions(),
+            unreal.GeometryScriptMeshWriteLOD(), True, unreal.GeometryScriptDebug())),
     ]:
         try:
             form()

@@ -73,7 +73,19 @@ pub fn run_doctor(config: &BridgeConfig) -> Result<DoctorReport, RunClass> {
              {PIN_VERSION} / CL-0 / UE5 / unpromoted"
         )));
     }
-    let probe = Command::new(&config.editor_cmd)
+    // Headless probe, bounded. On this build `-version` prints the
+    // version identity and then enters the editor loop instead of
+    // exiting (observed 2026-12-10: still looping 12 minutes in, the
+    // version long since printed), and a spawned trace daemon can
+    // hold the output pipes open past the editor's own death, so
+    // Command::output() can hang forever. The probe therefore drains
+    // both pipes on detached reader threads and polls: success is a
+    // zero exit OR the pinned version string in the captured output;
+    // either way the child is killed once the question is answered,
+    // and a deadline bounds the whole probe.
+    use std::io::Read;
+    use std::sync::mpsc;
+    let mut child = Command::new(&config.editor_cmd)
         .arg("-version")
         .arg("-unattended")
         .arg("-nopause")
@@ -81,17 +93,76 @@ pub fn run_doctor(config: &BridgeConfig) -> Result<DoctorReport, RunClass> {
         .arg("-nullrhi")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .output()
+        .spawn()
         .map_err(|e| RunClass::Infra(format!("doctor probe spawn failed: {e}")))?;
-    let probe_text = format!(
-        "{}{}",
-        String::from_utf8_lossy(&probe.stdout),
-        String::from_utf8_lossy(&probe.stderr)
-    );
-    if !probe.status.success() {
+    let (out_tx, out_rx) = mpsc::channel::<Vec<u8>>();
+    let streams: [Option<Box<dyn Read + Send>>; 2] = [
+        child
+            .stdout
+            .take()
+            .map(|s| Box::new(s) as Box<dyn Read + Send>),
+        child
+            .stderr
+            .take()
+            .map(|s| Box::new(s) as Box<dyn Read + Send>),
+    ];
+    for stream in streams {
+        let tx = out_tx.clone();
+        if let Some(mut stream) = stream {
+            std::thread::spawn(move || {
+                let mut chunk = [0u8; 8192];
+                loop {
+                    match stream.read(&mut chunk) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            if tx.send(chunk[..n].to_vec()).is_err() {
+                                break;
+                            }
+                        }
+                    }
+                }
+            });
+        }
+    }
+    drop(out_tx);
+    const PROBE_DEADLINE: Duration = Duration::from_secs(120);
+    let probe_start = std::time::Instant::now();
+    let mut probe_bytes: Vec<u8> = Vec::new();
+    let mut exit_ok = false;
+    let mut identity_seen = false;
+    loop {
+        while let Ok(chunk) = out_rx.try_recv() {
+            probe_bytes.extend_from_slice(&chunk);
+        }
+        if String::from_utf8_lossy(&probe_bytes).contains(PIN_VERSION) {
+            identity_seen = true;
+            break;
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                exit_ok = status.success();
+                break;
+            }
+            Ok(None) => {}
+            Err(e) => {
+                return Err(RunClass::Infra(format!("doctor probe wait failed: {e}")));
+            }
+        }
+        if probe_start.elapsed() > PROBE_DEADLINE {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    while let Ok(chunk) = out_rx.try_recv() {
+        probe_bytes.extend_from_slice(&chunk);
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    let probe_text = String::from_utf8_lossy(&probe_bytes).into_owned();
+    if !exit_ok && !identity_seen && !probe_text.contains(PIN_VERSION) {
         return Err(RunClass::Infra(format!(
-            "doctor probe exited {}",
-            probe.status
+            "doctor probe neither exited 0 nor named the pinned version within {}s",
+            PROBE_DEADLINE.as_secs()
         )));
     }
     // The -version output lands in the editor log on some builds and
