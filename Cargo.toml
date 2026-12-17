@@ -2,7 +2,7 @@
 name = "uehost-core"
 version = "0.1.0"
 edition = "2024"
-license = "GPL-3.0-or-later"
+license = "Apache-2.0"
 publish = false
 description = "UE host bridge shared core: moc-settings/1 validation, doctor, and per-job UnrealEditor-Cmd lifecycle for the hosted mesh merge/optimize operations. The geometry kernels are UE's own editor libraries (core-waiver, UE-HOST-DESIGN section a); everything in this crate is estate Rust."
 
